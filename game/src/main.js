@@ -59,14 +59,16 @@ function endScene(won) {
     : `Mit takes ${SCENES[s.scene].name} ${s.mit}-${s.you}. Press R to retry it.`);
 }
 function findDiff(d) {
-  const firstClaim = !s.mitClaimed.includes(d.id);
+  const stolen = s.mitClaimed.includes(d.id);
   s.streak++;
   const gain = s.wager ? s.lastGain * 2 : 200 * s.streak;
   s.wager = false; s.lastGain = gain; s.pot += gain; s.potParts.push(gain);
   s.found.push({ id: d.id, gain });
-  if (firstClaim) s.you++;
+  // a claim transfers: YOU + MIT + LEFT stays 10 even when stealing one back
+  if (stolen) { s.mitClaimed = s.mitClaimed.filter((id) => id !== d.id); s.mit--; }
+  s.you++;
   s.hintId = null; s.clueShown = false; s.memory = d.memory;
-  say(firstClaim ? `+${fmt(gain)} - ${d.label}. Bank it or push?` : `Stolen back! +${fmt(gain)} - ${d.label}.`);
+  say(stolen ? `Stolen back! +${fmt(gain)} - ${d.label}.` : `+${fmt(gain)} - ${d.label}. Bank it or push?`);
   beep(520 + s.streak * 70, 0.14, 'triangle', 0.08);
   if (s.you >= 6 || s.found.length >= 10) endScene(s.you >= 6 || s.you > s.mit);
 }
@@ -90,7 +92,7 @@ function clickPanel(px, py) {
   else wrongClick(px + (px < PANEL_W ? LEFT_X : RIGHT_X), py + PANEL_Y);
 }
 const ACTIONS = {
-  bank() { if (s.pot > 0) { s.banked += s.pot; s.bankedScenes += s.pot; say(`Banked +${fmt(s.pot)}. Safe from Mit now.`); s.pot = 0; s.potParts = []; s.streak = 0; jingle([659, 880]); } },
+  bank() { if (s.pot > 0) { s.banked += s.pot; s.bankedScenes += s.pot; say(`Banked +${fmt(s.pot)}. Safe from Mit now.`); s.found.forEach((f) => { f.banked = true; }); s.pot = 0; s.potParts = []; s.streak = 0; jingle([659, 880]); } },
   wager() { if (s.lastGain > 0 && !s.wager) { s.wager = true; say(`Wager armed: next find +${fmt(s.lastGain * 2)}, a miss lets Mit claim 2.`); beep(880, 0.12, 'triangle'); } },
   freeze() { if (s.frozen <= 0 && spend('freeze', 150)) { s.frozen = 20; say('Mit frozen for 20s. Hunt in peace.'); beep(1180, 0.2, 'sine'); } },
   hint() { const t = unfound()[0]; if (t && spend('hint', 150)) { s.hintId = t.id; say('Hint ringed in gold on the changed panel.'); beep(990, 0.14); } },
@@ -118,9 +120,29 @@ addEventListener('keydown', (e) => {
   else if (k === 'n' && s.over && s.won && s.scene < 11) { const keep = s; s = freshState(keep.scene + 1); s.banked = keep.banked; s.bankedScenes = keep.bankedScenes; s.scenesWon = keep.scenesWon; s.spent = keep.spent; }
 });
 
-// ---- screenshot presets: exact mid-game states, numbers audited in the build report ----
+// ---- screenshot presets: exact mid-game states, every number audited ----
+// Invariant per frame: YOU + MIT + LEFT = 10, FOUND = YOU, pot = sum of the
+// current streak's gains (200 x streak step), log rows = YOU's finds in order.
+//  shot 0: YOU 4 + MIT 3 + LEFT 3, pot 200+400+600+800 = 2,000, streak x4
+//  shot 1: YOU 4 + MIT 5 + LEFT 1, find 1 banked earlier (+200), then a fresh
+//          streak x3 pot 200+400+600 = 1,200; wrong -> pot 600, MIT 5->6
+//  shot 2: YOU 5 + MIT 4 + LEFT 1, pot 200+400+600+800+1,000 = 3,000, streak
+//          x5, wager next +2,000; wrong -> pot 1,500, MIT 4->5
+//  shot 3: claims YOU 72 (6 x 12 scenes won) - MIT 41, TOTAL 19,130 adds up
+// Mit's brackets only ever sit on things visibly different between the panels
+// (vanished / lit-out / grown / swapped / recoloured / clearly moved).
+const PRESETS = [
+  { scene: 0,
+    found: [['umbrella', 200], ['lamp', 400], ['kite', 600], ['awning', 800]],
+    mit: ['lanterns', 'price', 'banana'], banked: 4740, timeLeft: 102, mitIn: 14 },
+  { scene: 1,
+    found: [['bicycle', 200, true], ['teapot', 200], ['tower', 400], ['jar', 600]],
+    mit: ['mango', 'flowers', 'oranges', 'grandma', 'basket'], banked: 6340, timeLeft: 47, mitIn: 20 },
+  { scene: 11,
+    found: [['flowers', 200], ['teapot', 400], ['tower', 600], ['jar', 800], ['cat', 1000]],
+    mit: ['mit', 'bicycle', 'grandma', 'mango'], banked: 15420, timeLeft: 31, mitIn: 9 },
+];
 function preset(shot) {
-  const foundGains = { 0: [200, 400, 600, 800], 1: [200, 400, 600], 2: [200, 400, 600, 800, 1000] }[shot];
   if (shot === 3) {
     s = freshState(11); s.shot = 3;
     s.breakdown = [
@@ -131,27 +153,19 @@ function preset(shot) {
     ];
     s.total = 19130; return;
   }
-  s = freshState([0, 1, 11][shot]); s.shot = shot;
-  const ds = diffs();
-  const foundCount = [4, 7, 9][shot];
-  // earlier finds were banked already; the visible pot is the current streak's finds
-  for (let i = 0; i < foundCount; i++) {
-    const gain = i < foundCount - foundGains.length ? 200 : foundGains[i - (foundCount - foundGains.length)];
-    s.found.push({ id: ds[i].id, gain });
-  }
-  s.potParts = foundGains; s.pot = foundGains.reduce((a, b) => a + b, 0);
-  s.streak = foundGains.length; s.lastGain = foundGains[foundGains.length - 1];
-  s.you = [4, 5, 5][shot]; s.mit = [3, 5, 5][shot];
-  s.banked = [4740, 6340, 15420][shot];
-  s.timeLeft = [102, 47, 31][shot];
-  s.mitIn = [14, 20, 9][shot];
+  const p = PRESETS[shot];
+  s = freshState(p.scene); s.shot = shot;
+  const byObject = Object.fromEntries(diffs().map((d) => [d.objectId, d]));
+  s.found = p.found.map(([id, gain, banked]) => ({ id: byObject[id].id, gain, banked: !!banked }));
+  s.mitClaimed = p.mit.map((id) => byObject[id].id);
+  s.you = s.found.length; s.mit = s.mitClaimed.length;
+  s.potParts = p.found.filter(([, , banked]) => !banked).map(([, gain]) => gain);
+  s.pot = s.potParts.reduce((a, b) => a + b, 0);
+  s.streak = s.potParts.length; s.lastGain = s.potParts[s.potParts.length - 1];
+  s.banked = p.banked; s.timeLeft = p.timeLeft; s.mitIn = p.mitIn;
   s.frozen = shot === 1 ? 12 : 0;
   s.wager = shot !== 1;
-  // shot 0: Mit holds the cat, the lanterns and the price board; shot 1: all three left;
-  // shot 2: her five claims were all stolen back, so the last HARD change is still unclaimed
-  s.mitClaimed = shot === 0 ? [ds[4].id, ds[6].id, ds[5].id]
-    : shot === 1 ? ds.slice(foundCount).map((d) => d.id) : [];
-  s.memory = ds[foundCount - 1].memory;
+  s.memory = byObject[p.found[p.found.length - 1][0]].memory;
   s.clueShown = shot === 1;
 }
 if (params.has('shot')) preset(Math.min(3, Math.max(0, parseInt(params.get('shot'), 10) || 0)));

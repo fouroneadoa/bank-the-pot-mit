@@ -31,7 +31,8 @@ export function drawTop(c, s) {
   txt(c, `Afternoon ${s.scene + 1}/12 - ${scene.name} - ${scene.note}`, 16, 42, 13, '#bfe3d8', 'left', 'normal');
   chip(c, 640, 5, 104, 'FOUND', `${s.found.length}/10`, RED);
   chip(c, 752, 5, 150, 'FIRST TO 6 CLAIMS', `YOU ${s.you} - MIT ${s.mit}`, '#7b2d8b');
-  chip(c, 910, 5, 84, 'LEFT', `${10 - s.found.length}`, '#38618c');
+  // invariant: YOU claims + MIT claims + LEFT = 10 changes, FOUND = finds YOU made
+  chip(c, 910, 5, 84, 'LEFT', `${Math.max(0, 10 - s.you - s.mit)}`, '#38618c');
   const mm = Math.floor(Math.max(0, s.timeLeft) / 60), ss = String(Math.floor(Math.max(0, s.timeLeft) % 60)).padStart(2, '0');
   chip(c, 1002, 5, 96, 'TIME', `${mm}:${ss}`, s.timeLeft <= 60 ? RED : '#38618c');
   chip(c, 1106, 5, 158, 'BANKED (SAFE)', fmt(s.banked), '#1f8a70');
@@ -74,33 +75,91 @@ export function drawPanels(c, s) {
   const changedPos = (d) => d.kind === 'MOVED'
     ? { x: d.x + (d.x < PANEL_W / 2 ? 150 : -150), y: d.y }
     : d.kind === 'SWAPPED' ? { x: PANEL_W - d.x, y: d.y } : { x: d.x, y: d.y };
-  // found rings on both panels; price tag + kind chip on the changed panel
-  s.found.forEach((f, i) => {
-    const d = diffs.find((x) => x.id === f.id); if (!d) return;
-    const cp = changedPos(d), rad = Math.min(56, d.r);
-    for (const [px, pos] of [[LEFT_X, d], [RIGHT_X, cp]]) {
-      c.strokeStyle = RED; c.lineWidth = 5;
-      c.beginPath(); c.arc(px + pos.x, PANEL_Y + pos.y, rad, 0, Math.PI * 2); c.stroke();
-      c.fillStyle = RED; c.beginPath(); c.arc(px + pos.x - rad * 0.72, PANEL_Y + pos.y - rad * 0.72, 15, 0, Math.PI * 2); c.fill();
-      txt(c, `${i + 1}`, px + pos.x - rad * 0.72, PANEL_Y + pos.y - rad * 0.72 + 1, 16, '#fff', 'center');
-      txt(c, 'OK', px + pos.x + rad * 0.72, PANEL_Y + pos.y + rad * 0.72, 13, '#1f8a70', 'center');
-    }
-    const tx = Math.min(RIGHT_X + PANEL_W - 132, Math.max(RIGHT_X + 8, RIGHT_X + cp.x - 62));
-    const ty = Math.max(PANEL_Y + 48, PANEL_Y + cp.y - rad - 40);
-    c.fillStyle = '#20312b'; rr(c, tx, ty, 126, 30, 8); c.fill();
-    txt(c, `+${fmt(f.gain)}`, tx + 8, ty + 16, 16, '#ffd23f');
-    txt(c, d.kind, tx + 118, ty + 16, 10.5, '#bfe3d8', 'right');
-  });
-  // Mit's claimed-but-unfound: dashed blue bracket, still yours to steal back
-  for (const id of s.mitClaimed) {
-    if (s.found.some((f) => f.id === id)) continue;
-    const d = diffs.find((x) => x.id === id); if (!d) continue;
+  // Tag/chip placement: try 8 sides of the ring/bracket and keep the spot that
+  // overlaps least with other rings, Mit brackets, placed tags, faces and the
+  // panel label, clamped inside the panel so nothing is clipped or covered.
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+    * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const foundInfo = s.found.map((f, i) => {
+    const d = diffs.find((x) => x.id === f.id);
+    return d ? { f, i, d, cp: changedPos(d), rad: Math.min(56, d.r) } : null;
+  }).filter(Boolean);
+  const mitInfo = s.mitClaimed.filter((id) => !s.found.some((f) => f.id === id)).map((id) => {
+    const d = diffs.find((x) => x.id === id); if (!d) return null;
     const cp = changedPos(d);
+    return { d, cp, box: { x: clamp(cp.x - 44, 4, PANEL_W - 92), y: clamp(cp.y - 44, 4, PANEL_H - 92), w: 88, h: 88 } };
+  }).filter(Boolean);
+  // faces on the changed panel (a vanished person has no face to protect)
+  const faces = [['grandma', 252, 231], ['mit', 392, 277]].flatMap(([id, fx, fy]) => {
+    const d = diffs.find((x) => x.objectId === id);
+    if (!d) return [{ x: fx - 36, y: fy - 36, w: 72, h: 72 }];
+    if (d.kind === 'VANISHED') return [];
+    const cp = changedPos(d), dy = fy - d.y;
+    return [{ x: cp.x - 36, y: cp.y + dy - 36, w: 72, h: 72 }];
+  });
+  const labelBox = { x: 12, y: 12, w: 238, h: 30 };
+  const ringBox = (o) => ({ x: o.cp.x - o.rad, y: o.cp.y - o.rad, w: o.rad * 2, h: o.rad * 2 });
+  function place(cx, cy, rad, w, h, blockers) {
+    const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+    let best = null;
+    dirs.forEach(([dx, dy], order) => {
+      const k = dx && dy ? 0.72 : 1; // diagonal: hug the ring's corner
+      const rawX = cx + dx * (rad * k + w / 2 + 6) - w / 2;
+      const rawY = cy + dy * (rad * k + h / 2 + 6) - h / 2;
+      const box = { x: clamp(rawX, 6, PANEL_W - w - 6), y: clamp(rawY, 46, PANEL_H - h - 6), w, h };
+      let score = order * 40 + (Math.abs(box.x - rawX) + Math.abs(box.y - rawY)) * 14;
+      for (const [b, weight] of blockers) score += overlap(box, b) * weight;
+      if (!best || score < best.score) best = { box, score };
+    });
+    return best.box;
+  }
+  const placedTags = [];
+  for (const o of foundInfo) {
+    const blockers = [
+      ...mitInfo.map((m) => [m.box, 3]),
+      ...placedTags.map((t) => [t, 3]),
+      ...foundInfo.filter((p) => p !== o).map((p) => [ringBox(p), 2]),
+      [ringBox(o), 1], ...faces.map((f) => [f, 4]), [labelBox, 3],
+    ];
+    o.tag = place(o.cp.x, o.cp.y, o.rad, 138, 30, blockers);
+    placedTags.push(o.tag);
+  }
+  for (const m of mitInfo) {
+    const blockers = [
+      ...placedTags.map((t) => [t, 3]),
+      ...foundInfo.map((p) => [ringBox(p), 2]),
+      ...faces.map((f) => [f, 4]), [labelBox, 3], [m.box, 0.4],
+    ];
+    m.chip = place(m.cp.x, m.cp.y, 44, 60, 24, blockers);
+  }
+  // Mit's claimed-but-unfound first: dashed blue bracket on a thing that is
+  // visibly different between the panels, still yours to steal back
+  for (const m of mitInfo) {
     c.strokeStyle = '#274bdb'; c.lineWidth = 4; c.setLineDash([9, 7]);
-    c.strokeRect(RIGHT_X + cp.x - 44, PANEL_Y + cp.y - 44, 88, 88); c.setLineDash([]);
-    const chipY = Math.max(PANEL_Y + 6, PANEL_Y + cp.y - 72);
-    c.fillStyle = '#274bdb'; rr(c, RIGHT_X + cp.x - 30, chipY, 60, 24, 7); c.fill();
-    txt(c, 'MIT', RIGHT_X + cp.x, chipY + 13, 14, '#fff', 'center');
+    c.strokeRect(RIGHT_X + m.box.x, PANEL_Y + m.box.y, m.box.w, m.box.h); c.setLineDash([]);
+  }
+  // found rings on both panels; price tag + kind chip on the changed panel,
+  // drawn after the brackets so a bracket can never cover a tag
+  for (const o of foundInfo) {
+    for (const [px, pos] of [[LEFT_X, o.d], [RIGHT_X, o.cp]]) {
+      c.strokeStyle = RED; c.lineWidth = 5;
+      c.beginPath(); c.arc(px + pos.x, PANEL_Y + pos.y, o.rad, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = RED; c.beginPath(); c.arc(px + pos.x - o.rad * 0.72, PANEL_Y + pos.y - o.rad * 0.72, 15, 0, Math.PI * 2); c.fill();
+      txt(c, `${o.i + 1}`, px + pos.x - o.rad * 0.72, PANEL_Y + pos.y - o.rad * 0.72 + 1, 16, '#fff', 'center');
+      txt(c, 'OK', px + pos.x + o.rad * 0.72, PANEL_Y + pos.y + o.rad * 0.72, 13, '#1f8a70', 'center');
+    }
+    const tx = RIGHT_X + o.tag.x, ty = PANEL_Y + o.tag.y;
+    c.fillStyle = '#20312b'; rr(c, tx, ty, 138, 30, 8); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = 2; rr(c, tx, ty, 138, 30, 8); c.stroke();
+    txt(c, `+${fmt(o.f.gain)}`, tx + 8, ty + 16, 16, '#ffd23f');
+    txt(c, o.d.kind, tx + 130, ty + 16, 10.5, '#bfe3d8', 'right');
+  }
+  for (const m of mitInfo) {
+    const tx = RIGHT_X + m.chip.x, ty = PANEL_Y + m.chip.y;
+    c.fillStyle = '#274bdb'; rr(c, tx, ty, 60, 24, 7); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.8)'; c.lineWidth = 2; rr(c, tx, ty, 60, 24, 7); c.stroke();
+    txt(c, 'MIT', tx + 30, ty + 13, 14, '#fff', 'center');
   }
   if (s.hintId) {
     const d = diffs.find((x) => x.id === s.hintId);
@@ -132,7 +191,7 @@ export function drawBottom(c, s) {
     c.fillStyle = i % 2 ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.18)';
     rr(c, 20, 674 + i * 26, 468, 23, 6); c.fill();
     txt(c, `${idx} ${d.tier} ${d.kind} - ${d.label}`, 30, 686 + i * 26, 14.5, '#fff');
-    txt(c, `+${fmt(f.gain)}`, 478, 686 + i * 26, 14.5, '#ffd23f', 'right');
+    txt(c, f.banked ? `+${fmt(f.gain)} banked` : `+${fmt(f.gain)}`, 478, 686 + i * 26, 14.5, f.banked ? '#8ce8c8' : '#ffd23f', 'right');
   });
   if (!rows.length) txt(c, 'Click a difference on either panel. Mit claims one every 20s!', 24, 692, 15, '#d8efe6', 'left', 'normal');
   // POT decision (middle): the priced choice, numbers everywhere
@@ -191,7 +250,8 @@ export function drawTrophy(c, s) {
   c.fillRect(630, 163, 20, 26); c.fillRect(600, 189, 80, 14);
   txt(c, 'S', 640, 124, 40, '#7a4a12', 'center');
   txt(c, `TOTAL ${fmt(s.total)}`, 640, 232, 50, '#fff', 'center');
-  txt(c, 'grade S - memories 48/48 - changes 120/120 - claims YOU 74 - MIT 48', 640, 266, 17, '#ffd9a8', 'center');
+  // 12 afternoons won first-to-6: YOU 6 x 12 = 72 claims, MIT 41 (never more than 5 a scene)
+  txt(c, 'grade S - memories 48/48 - changes 120/120 - claims YOU 72 - MIT 41', 640, 266, 17, '#ffd9a8', 'center');
   // breakdown, every line adds up
   const lines = s.breakdown;
   c.fillStyle = 'rgba(255,248,232,0.97)'; rr(c, 330, 282, 620, 16 + lines.length * 26, 14); c.fill();

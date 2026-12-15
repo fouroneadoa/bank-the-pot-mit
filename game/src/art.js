@@ -151,6 +151,7 @@ const DRAW = {
     for (let i = 0; i < 14; i++) { const x = o.x - 190 + r() * 380; c.beginPath(); c.moveTo(x, o.y - 28 + r() * 12); c.lineTo(x + 8, o.y + 18); c.stroke(); } },
   sign(c, o) { c.fillStyle = o.main; rr(c, o.x - 104, o.y - 24, 208, 48, 9); c.fill();
     c.strokeStyle = '#ffd23f'; c.lineWidth = 3; rr(c, o.x - 96, o.y - 17, 192, 34, 7); c.stroke();
+    // plain ASCII lettering, drawn last (see drawPanel) so nothing strokes over it
     text(c, 'SAU - CAM NGOT', o.x, o.y + 1, 23, '#fff3d6'); },
   chili(c, o) { line(c, o.x, o.y - 64, o.x, o.y + 66, 3, '#5b4028');
     for (let i = 0; i < 9; i++) { const y = o.y - 52 + i * 15, side = i % 2 ? 1 : -1;
@@ -263,7 +264,10 @@ export function drawPanel(c, scene, diffs, changed, seed) {
   c.save(); c.beginPath(); c.rect(0, 0, PANEL_W, PANEL_H); c.clip();
   drawBackdrop(c, scene, seed);
   const byObject = new Map(diffs.map((d) => [d.objectId, d]));
-  const order = [...OBJECTS].sort((a, b) => a.y - b.y);
+  // back-to-front by height, except the SAU sign: it hangs in front of the
+  // awning, so it is painted last and its lettering stays clean ASCII
+  const order = [...OBJECTS].sort((a, b) => a.y - b.y)
+    .sort((a, b) => (a.id === 'sign' ? 1 : 0) - (b.id === 'sign' ? 1 : 0));
   for (const base of order) {
     const d = changed ? byObject.get(base.id) : null;
     if (d && d.kind === 'VANISHED') continue;
@@ -283,6 +287,22 @@ export function drawPanel(c, scene, diffs, changed, seed) {
   }
   drawWeather(c, scene, seed);
   grain(c, seed + 5, 200, PANEL_W, PANEL_H, 0.07);
+  // repaint the sign over weather/grain: no rain stroke or grain speck may
+  // land on the lettering and fake an accent on the plain-ASCII SAU
+  const signBase = objectById.sign, signDiff = changed ? byObject.get('sign') : null;
+  if (!signDiff || signDiff.kind !== 'VANISHED') {
+    const o = { ...signBase };
+    c.save();
+    if (signDiff) {
+      if (signDiff.kind === 'RECOLOUR') o.main = signBase.alt;
+      if (signDiff.kind === 'LIT-OUT') o.main = '#6b7280';
+      if (signDiff.kind === 'MOVED') c.translate(signBase.x < PANEL_W / 2 ? 150 : -150, 0);
+      if (signDiff.kind === 'SWAPPED') c.translate(PANEL_W - 2 * signBase.x, 0);
+      if (signDiff.kind === 'GROWN') { c.translate(signBase.x, signBase.y); c.scale(1.38, 1.38); c.translate(-signBase.x, -signBase.y); }
+    }
+    DRAW.sign(c, o, 'normal');
+    c.restore();
+  }
   c.restore();
 }
 export { objectById };
